@@ -1,5 +1,6 @@
 // Learn more https://docs.expo.io/guides/customizing-metro
 const { getDefaultConfig } = require("expo/metro-config");
+const findWorkspaceRoot = require("find-yarn-workspace-root");
 const path = require("path");
 
 // Find the project and workspace directories
@@ -25,8 +26,7 @@ const config = getDefaultConfig(projectRoot);
 //   config.resolver.sourceExts = tvSourceExts;
 // }
 
-// This can be replaced with `find-yarn-workspace-root`
-const monorepoRoot = path.resolve(projectRoot, "../..");
+const monorepoRoot = findWorkspaceRoot(projectRoot) || projectRoot;
 
 // 1. Watch all files within the monorepo
 config.watchFolders = [monorepoRoot];

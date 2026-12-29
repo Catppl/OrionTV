@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, SearchResult, PlayRecord } from "@/services/api";
+import { api, ApiError, SearchResult, PlayRecord } from "@/services/api";
 import { PlayRecordManager } from "@/services/storage";
 import useAuthStore from "./authStore";
 import { useSettingsStore } from "./settingsStore";
@@ -266,6 +266,10 @@ const useHomeStore = create<HomeState>((set, get) => ({
         errorMessage = "服务器内部错误，请联系管理员";
       } else if (err.message.includes("403")) {
         errorMessage = "访问被拒绝，请检查权限设置";
+      }
+
+      if (err instanceof ApiError && err.code === "DOUBAN_SOURCE_UNAVAILABLE") {
+        errorMessage = "豆瓣数据源暂时不可用，请稍后重试";
       }
 
       set({ error: errorMessage });
