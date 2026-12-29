@@ -97,6 +97,8 @@ export class ApiError extends Error {
 const DOUBAN_MOBILE_CDN = "https://m.douban.cmliussss.net";
 const DOUBAN_MOVIE_CDN = "https://movie.douban.cmliussss.net";
 const REQUEST_TIMEOUT = 10000;
+const DOUBAN_RETRY_COUNT = 2;
+const DOUBAN_RETRY_DELAY = 400;
 
 type DoubanPayload = {
   code?: number;
@@ -442,6 +444,24 @@ export class API {
   }
 
   private async fetchDoubanCdn(url: string): Promise<DoubanResponse> {
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= DOUBAN_RETRY_COUNT; attempt += 1) {
+      try {
+        return await this.fetchDoubanCdnOnce(url);
+      } catch (error) {
+        lastError = error;
+        if (attempt >= DOUBAN_RETRY_COUNT || !this.isRetryableDoubanError(error)) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, DOUBAN_RETRY_DELAY * (attempt + 1)));
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new ApiError("豆瓣 CDN 请求失败");
+  }
+
+  private async fetchDoubanCdnOnce(url: string): Promise<DoubanResponse> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
     try {
@@ -468,6 +488,12 @@ export class API {
     } finally {
       clearTimeout(timeoutId);
     }
+  }
+
+  private isRetryableDoubanError(error: unknown): boolean {
+    if (!(error instanceof ApiError)) return true;
+    if (error.code === "DOUBAN_TIMEOUT" || error.code === "DOUBAN_NETWORK_ERROR") return true;
+    return error.status === 429 || (error.status !== undefined && error.status >= 500);
   }
 
   private isUnauthorized(error: unknown): boolean {

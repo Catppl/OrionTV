@@ -63,7 +63,7 @@ interface CacheItem {
   hasMore: boolean;
 }
 
-const CACHE_EXPIRE_TIME = 5 * 60 * 1000; // 5分钟过期
+const CACHE_EXPIRE_TIME = 5 * 60 * 1000; // 5分钟后后台刷新，失败时继续使用旧数据
 const MAX_CACHE_SIZE = 10; // 最大缓存容量
 const MAX_ITEMS_PER_CACHE = 40; // 每个缓存最大条目数
 
@@ -93,6 +93,7 @@ interface HomeState {
 
 // 内存缓存，应用生命周期内有效
 const dataCache = new Map<string, CacheItem>();
+let initialFetchPromise: Promise<void> | null = null;
 
 const useHomeStore = create<HomeState>((set, get) => ({
   categories: initialCategories,
@@ -105,41 +106,58 @@ const useHomeStore = create<HomeState>((set, get) => ({
   error: null,
 
   fetchInitialData: async () => {
-    const { apiBaseUrl } = useSettingsStore.getState();
-    await useAuthStore.getState().checkLoginStatus(apiBaseUrl);
+    if (initialFetchPromise) return initialFetchPromise;
 
-    const { selectedCategory } = get();
-    const cacheKey = getCacheKey(selectedCategory);
+    initialFetchPromise = (async () => {
+      const { apiBaseUrl } = useSettingsStore.getState();
+      await useAuthStore.getState().checkLoginStatus(apiBaseUrl);
 
-    // 最近播放不缓存，始终实时获取
-    if (selectedCategory.type === 'record') {
-      set({ loading: true, contentData: [], pageStart: 0, hasMore: true, error: null });
-      await get().loadMoreData();
-      return;
-    }
+      const { selectedCategory } = get();
+      const cacheKey = getCacheKey(selectedCategory);
 
-    // 检查缓存
-    if (dataCache.has(cacheKey) && isValidCache(dataCache.get(cacheKey)!)) {
-      const cachedData = dataCache.get(cacheKey)!;
+      // 最近播放不缓存，始终实时获取
+      if (selectedCategory.type === 'record') {
+        set({ loading: true, contentData: [], pageStart: 0, hasMore: true, error: null });
+        await get().loadMoreData();
+        return;
+      }
+
+      const cachedData = dataCache.get(cacheKey);
+
+      // 检查缓存。过期缓存仍可作为页面兜底，同时后台重新请求最新数据。
+      if (cachedData && isValidCache(cachedData)) {
+        set({
+          loading: false,
+          contentData: cachedData.data,
+          pageStart: cachedData.data.length,
+          hasMore: cachedData.hasMore,
+          error: null
+        });
+        return;
+      }
+
       set({
-        loading: false,
-        contentData: cachedData.data,
-        pageStart: cachedData.data.length,
-        hasMore: cachedData.hasMore,
-        error: null
+        loading: !cachedData || cachedData.data.length === 0,
+        contentData: cachedData?.data || [],
+        pageStart: 0,
+        hasMore: true,
+        error: null,
       });
-      return;
-    }
+      await get().loadMoreData();
+    })();
 
-    set({ loading: true, contentData: [], pageStart: 0, hasMore: true, error: null });
-    await get().loadMoreData();
+    try {
+      await initialFetchPromise;
+    } finally {
+      initialFetchPromise = null;
+    }
   },
 
   loadMoreData: async () => {
     const { selectedCategory, pageStart, loadingMore, hasMore } = get();
     if (loadingMore || !hasMore) return;
 
-    if (pageStart > 0) {
+    if (pageStart > 0 || get().contentData.length > 0) {
       set({ loadingMore: true });
     }
 
@@ -248,6 +266,12 @@ const useHomeStore = create<HomeState>((set, get) => ({
         set({ hasMore: false });
       }
     } catch (err: any) {
+      // 保留已有节目，避免 CDN 短暂波动导致整个页面被错误页覆盖。
+      if (get().contentData.length > 0) {
+        set({ error: null });
+        return;
+      }
+
       let errorMessage = "加载失败，请重试";
 
       if (err.message === "API_URL_NOT_SET") {
@@ -297,7 +321,8 @@ const useHomeStore = create<HomeState>((set, get) => ({
       }
 
       const cachedData = dataCache.get(cacheKey);
-      if (cachedData && isValidCache(cachedData)) {
+      const validCache = cachedData && isValidCache(cachedData);
+      if (validCache) {
         set({
           contentData: cachedData.data,
           pageStart: cachedData.data.length,
@@ -305,10 +330,13 @@ const useHomeStore = create<HomeState>((set, get) => ({
           loading: false
         });
       } else {
-        // 删除过期缓存
-        if (cachedData) {
-          dataCache.delete(cacheKey);
-        }
+        // 过期缓存交给 fetchInitialData 后台刷新，不要先清空旧内容。
+        set({
+          contentData: cachedData?.data || [],
+          pageStart: 0,
+          hasMore: true,
+          loading: !cachedData || cachedData.data.length === 0,
+        });
         get().fetchInitialData();
       }
     }
