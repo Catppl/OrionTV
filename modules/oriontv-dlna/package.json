@@ -1,0 +1,19 @@
+{
+  "name": "@oriontv/dlna",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "UNLICENSED",
+  "react-native": {
+    "android": {
+      "sourceDir": "android"
+    },
+    "platforms": {
+      "ios": null
+    }
+  },
+  "peerDependencies": {
+    "react-native": "*"
+  }
+}

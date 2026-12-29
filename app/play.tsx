@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useCallback, memo, useMemo } from "react";
-import { StyleSheet, TouchableOpacity, BackHandler, AppState, AppStateStatus, View } from "react-native";
+import { StyleSheet, TouchableOpacity, BackHandler, AppState, AppStateStatus, View, Pressable } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Video } from "expo-av";
 import { useKeepAwake } from "expo-keep-awake";
+import { Cast } from "lucide-react-native";
 import { ThemedView } from "@/components/ThemedView";
 import { PlayerControls } from "@/components/PlayerControls";
 import { EpisodeSelectionModal } from "@/components/EpisodeSelectionModal";
@@ -18,6 +19,8 @@ import usePlayerStore, { selectCurrentEpisode } from "@/stores/playerStore";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useVideoHandlers } from "@/hooks/useVideoHandlers";
 import Logger from '@/utils/Logger';
+import { DlnaDeviceModal } from "@/components/DlnaDeviceModal";
+import { useCastStore } from "@/stores/castStore";
 
 const logger = Logger.withTag('PlayScreen');
 
@@ -66,6 +69,18 @@ const createResponsiveStyles = (deviceType: string) => {
       alignItems: "center",
       zIndex: 10,
     },
+    castButton: {
+      position: "absolute",
+      top: 24,
+      right: 24,
+      zIndex: 20,
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: "rgba(0, 0, 0, 0.6)",
+    },
   });
 };
 
@@ -112,6 +127,16 @@ export default function PlayScreen() {
     loadVideo,
   } = usePlayerStore();
   const currentEpisode = usePlayerStore(selectCurrentEpisode);
+  const {
+    openModal,
+    connectedDevice,
+    castState,
+    currentMedia,
+    lastPositionMs,
+    castMedia,
+    isSupported: isDlnaSupported,
+  } = useCastStore();
+  const wasCastingRef = useRef(false);
 
   // 使用Video事件处理hook
   const { videoProps } = useVideoHandlers({
@@ -151,6 +176,49 @@ export default function PlayScreen() {
       reset(); // Reset state when component unmounts
     };
   }, [episodeIndex, source, position, setVideoRef, reset, loadVideo, id, title]);
+
+  // Keep the television on the same episode when the user changes episodes locally.
+  useEffect(() => {
+    if (!connectedDevice || !currentEpisode?.url || !title || !detail?.title) return;
+    if (castState === "connecting" || castState === "searching") return;
+    if (currentMedia?.uri === currentEpisode.url) return;
+
+    castMedia(connectedDevice, {
+      uri: currentEpisode.url,
+      title: `${detail.title} - ${currentEpisode.title}`,
+      poster: detail.poster,
+    }).catch(() => {
+      // The cast store exposes the error while local playback remains available.
+    });
+  }, [connectedDevice, castMedia, castState, currentEpisode?.title, currentEpisode?.url, currentMedia?.uri, detail?.poster, detail?.title, title]);
+
+  // Pause local playback while casting and resume from the last remote position after disconnect.
+  useEffect(() => {
+    if (connectedDevice && castState !== "idle" && castState !== "error") {
+      if (!wasCastingRef.current) {
+        videoRef.current?.pauseAsync();
+      }
+      wasCastingRef.current = true;
+      return;
+    }
+
+    if (!connectedDevice && wasCastingRef.current && castState === "idle") {
+      wasCastingRef.current = false;
+      const resume = async () => {
+        if (lastPositionMs > 0) {
+          await videoRef.current?.setPositionAsync(lastPositionMs);
+        }
+        await videoRef.current?.playAsync();
+      };
+      resume().catch((error) => logger.debug("Failed to resume local playback after DLNA disconnect", error));
+    }
+  }, [castState, connectedDevice, lastPositionMs]);
+
+  useEffect(() => {
+    return () => {
+      useCastStore.getState().disconnect().catch((error) => logger.debug("Failed to disconnect DLNA on exit", error));
+    };
+  }, []);
 
   // 优化的屏幕点击处理
   const onScreenPress = useCallback(() => {
@@ -244,9 +312,20 @@ export default function PlayScreen() {
         {/* <NextEpisodeOverlay visible={showNextEpisodeOverlay} onCancel={() => setShowNextEpisodeOverlay(false)} /> */}
       </TouchableOpacity>
 
+      {isDlnaSupported && deviceType !== "tv" && currentEpisode?.url && (
+        <Pressable style={dynamicStyles.castButton} onPress={openModal} accessibilityLabel="投屏">
+          <Cast color="white" size={22} />
+        </Pressable>
+      )}
+
       <EpisodeSelectionModal />
       <SourceSelectionModal />
       <SpeedSelectionModal />
+      <DlnaDeviceModal
+        uri={currentEpisode?.url}
+        title={detail ? `${detail.title} - ${currentEpisode?.title || ""}` : title}
+        poster={detail?.poster}
+      />
     </ThemedView>
   );
 }
